@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Attendance Camera</title>
+<style>
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;margin:0;background:#0b0b0c;color:#e9e9ea}
+  header{padding:12px 16px;border-bottom:1px solid #222}
+  main{display:grid;gap:12px;padding:12px}
+  .row{display:grid;gap:12px}
+  video,canvas{width:100%;max-width:780px;justify-self:center;border-radius:12px;background:#000}
+  .panel{max-width:780px;justify-self:center;border:1px solid #222;padding:12px;border-radius:10px;background:#121214}
+  button{padding:10px 14px;border-radius:10px;border:1px solid #2a2a2a;background:#1a1a1b;color:#fff}
+  .ok{color:#38d07a}.warn{color:#ffd166}.err{color:#ff5c5c}
+  .tag{display:inline-block;padding:2px 8px;border:1px solid #2a2a2a;border-radius:999px;margin-right:6px}
+</style>
+</head>
+<body>
+<header><strong>Attendance Camera</strong></header>
+<main>
+  <div class="row">
+    <video id="video" playsinline muted></video>
+    <canvas id="overlay"></canvas>
+  </div>
+  <div class="panel">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <button id="startBtn">Start Camera</button>
+      <button id="stopBtn">Stop</button>
+      <span id="status" class="tag">idle</span>
+      <span class="tag">iPhone • back camera</span>
+      <span class="tag">HTTPS required</span>
+    </div>
+    <div id="lastResult">No detections yet.</div>
+  </div>
+</main>
+
+<script>
+const BACKEND = "https://YOUR_BACKEND_URL/recognize"; // e.g., https://xxx.ngrok.app/recognize
+
+const video = document.getElementById('video');
+const overlay = document.getElementById('overlay');
+const ctx = overlay.getContext('2d');
+const statusEl = document.getElementById('status');
+const lastResult = document.getElementById('lastResult');
+const startBtn = document.getElementById('startBtn');
+const stopBtn  = document.getElementById('stopBtn');
+
+let stream = null, tickTimer = null, inflight = false;
+
+function setStatus(text, cls=""){ statusEl.textContent = text; statusEl.className = "tag " + cls; }
+
+async function startCamera(){
+  try{
+    setStatus("requesting camera…","warn");
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: "environment" }, // back camera
+        width: { ideal: 1280 }, height: { ideal: 720 },
+        frameRate: { ideal: 30 }
+      },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play(); // iOS needs user gesture -> bound to button
+    // match canvas to video
+    overlay.width  = video.videoWidth  || 640;
+    overlay.height = video.videoHeight || 480;
+    setStatus("camera on","ok");
+    startTicks();
+  }catch(e){
+    console.error(e);
+    setStatus("camera error","err");
+    alert("Camera permission failed. Make sure the page is HTTPS and allow camera.");
+  }
+}
+
+function stopCamera(){
+  if (tickTimer){ clearInterval(tickTimer); tickTimer = null; }
+  if (stream){
+    for (const t of stream.getTracks()) t.stop();
+    stream = null;
+  }
+  ctx.clearRect(0,0,overlay.width,overlay.height);
+  setStatus("stopped");
+}
+
+function startTicks(){
+  if (tickTimer) clearInterval(tickTimer);
+  tickTimer = setInterval(captureAndSend, 1000); // every 1s
+}
+
+async function captureAndSend(){
+  if (inflight || !stream) return;
+  inflight = true;
+
+  // draw current frame to an offscreen canvas
+  const w = overlay.width, h = overlay.height;
+  const off = document.createElement('canvas');
+  off.width = w; off.height = h;
+  const octx = off.getContext('2d');
+  octx.drawImage(video, 0, 0, w, h);
+  const dataUrl = off.toDataURL('image/jpeg', 0.8);
+
+  try {
+    setStatus("recognizing…","warn");
+    const resp = await fetch(BACKEND, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image: dataUrl })
+    });
+    const result = await resp.json();
+
+    // draw overlay
+    ctx.clearRect(0,0,w,h);
+    const lines = [];
+    (result.detections || []).forEach(d => {
+      const {left, top, right, bottom} = d.box;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = d.matched ? "#38d07a" : "#ffd166";
+      ctx.strokeRect(left, top, right-left, bottom-top);
+      ctx.font = "16px system-ui";
+      ctx.fillStyle = "#e9e9ea";
+      const label = d.matched ? `${d.name} (${(d.confidence*100).toFixed(0)}%)` : "Unknown";
+      ctx.fillText(label, left+6, Math.max(16, top-6));
+      lines.push(`${label} at ${new Date().toLocaleTimeString()}`);
+    });
+    lastResult.textContent = lines.length ? lines.join(" • ") : "No face";
+    setStatus(result.marked ? "marked present" : "ready","ok");
+  } catch (e) {
+    console.error(e);
+    setStatus("network error","err");
+  } finally {
+    inflight = false;
+  }
+}
+
+startBtn.addEventListener('click', startCamera, { once:false });
+stopBtn .addEventListener('click', stopCamera);
+</script>
+</body>
+</html>
